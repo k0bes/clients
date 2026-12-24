@@ -70,6 +70,7 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
   pageDetailsUpdateRequired = false;
   private showInlineMenuIdentities: boolean = false;
   private showInlineMenuCards: boolean = false;
+  private inlineMenuFilteringIsEnabled: boolean = false;
   private showInlineMenuSshKeys: boolean = false;
   private readonly findTabs = tabbable;
   private readonly sendExtensionMessage = sendExtensionMessage;
@@ -186,6 +187,7 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
     }
     this.isMonitoring = true;
     void this.getInlineMenuCardsVisibility();
+    void this.getFilterInlineMenuSettingValue();
     void this.getInlineMenuIdentitiesVisibility();
     void this.getInlineMenuSshKeysVisibility();
 
@@ -849,90 +851,15 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
    * @param formFieldElement - The form field element that triggered the input event.
    */
   private handleFormFieldInputEvent = (formFieldElement: ElementWithOpId<FormFieldElement>) => {
-    return this.useEventHandlersMemo(
-      this.buildFormFieldInputHandler(formFieldElement),
-      this.getFormFieldHandlerMemoIndex(formFieldElement, EVENTS.INPUT),
-    );
-  };
-
-  /**
-   * Builds the input event handler for a form field. Username and email fields
-   * keep the inline menu open and forward the typed value to the background so
-   * the list can be filtered. All other fields retain the existing behavior of
-   * closing the inline menu while the user types.
-   *
-   * @param formFieldElement - The form field element to build the handler for.
-   */
-  private buildFormFieldInputHandler(
-    formFieldElement: ElementWithOpId<FormFieldElement>,
-  ): EventListener {
-    const closeInlineMenu = debounce(() => this.triggerFormFieldInput(formFieldElement), 100, true);
-    const filterInlineMenu = debounce(
-      () => this.updateInlineMenuCipherFilter(formFieldElement),
+    const debouncedFormFieldInput = debounce(
+      (event: Event) => this.triggerFormFieldInput(formFieldElement, event),
       100,
+      true,
     );
+    const memoIndex = this.getFormFieldHandlerMemoIndex(formFieldElement, EVENTS.INPUT);
 
-    return () => {
-      if (
-        !elementIsFillableFormField(formFieldElement) ||
-        !this.isInlineMenuUsernameField(formFieldElement)
-      ) {
-        closeInlineMenu();
-        return;
-      }
-
-      this.storeModifiedFormElement(formFieldElement);
-      filterInlineMenu();
-    };
-  }
-
-  /**
-   * Identifies whether the provided field is a username or email field that
-   * should filter the inline menu ciphers as the user types.
-   *
-   * @param formFieldElement - The form field element to validate.
-   */
-  private isInlineMenuUsernameField(formFieldElement: ElementWithOpId<FormFieldElement>): boolean {
-    if (
-      !elementIsFillableFormField(formFieldElement) ||
-      isReadonlyOrDisabledFormFieldElement(formFieldElement)
-    ) {
-      return false;
-    }
-
-    const autofillFieldData = this.formFieldElements.get(formFieldElement);
-    if (!autofillFieldData) {
-      return false;
-    }
-
-    const fillTypeMatches =
-      autofillFieldData.inlineMenuFillType === CipherType.Login ||
-      autofillFieldData.inlineMenuFillType === InlineMenuFillTypes.AccountCreationUsername;
-    if (!fillTypeMatches) {
-      return false;
-    }
-
-    return (
-      this.inlineMenuFieldQualificationService.isUsernameField(autofillFieldData) ||
-      this.inlineMenuFieldQualificationService.isEmailField(autofillFieldData)
-    );
-  }
-
-  /**
-   * Sends the current username field value to the background so the inline menu
-   * list can be filtered by username. Password fields never reach this method.
-   *
-   * @param formFieldElement - The username or email field that triggered the input event.
-   */
-  private async updateInlineMenuCipherFilter(formFieldElement: ElementWithOpId<FormFieldElement>) {
-    if (!elementIsFillableFormField(formFieldElement)) {
-      return;
-    }
-
-    await this.sendExtensionMessage("updateAutofillInlineMenuFilter", {
-      filterText: formFieldElement.value ?? "",
-    });
-  }
+    return this.useEventHandlersMemo(debouncedFormFieldInput, memoIndex);
+  };
 
   /**
    * Triggers when the form field element receives an input event. This method will
@@ -940,8 +867,14 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
    * vault item. It also acts to remove the inline menu list while the user is typing.
    *
    * @param formFieldElement - The form field element that triggered the input event.
+   * @param event - The input event. The field value is only shared with the background for events
+   * that originated from the user agent, so page script cannot drive the inline menu filter by
+   * setting field values or dispatching synthetic events.
    */
-  private async triggerFormFieldInput(formFieldElement: ElementWithOpId<FormFieldElement>) {
+  private async triggerFormFieldInput(
+    formFieldElement: ElementWithOpId<FormFieldElement>,
+    event: Event,
+  ) {
     if (!elementIsFillableFormField(formFieldElement)) {
       return;
     }
@@ -954,10 +887,20 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
       return;
     }
 
-    await this.sendExtensionMessage("closeAutofillInlineMenu", {
-      overlayElement: AutofillOverlayElement.List,
-      forceCloseInlineMenu: true,
-    });
+    const isTrustedEvent = EventSecurity.isEventTrusted(event);
+    const filterableFieldValue = isTrustedEvent
+      ? this.getFilterableFieldValue(formFieldElement)
+      : undefined;
+    if (filterableFieldValue !== undefined) {
+      await this.sendExtensionMessage("updateFocusedFieldValue", {
+        focusedFieldValue: filterableFieldValue,
+      });
+    } else {
+      await this.sendExtensionMessage("closeAutofillInlineMenu", {
+        overlayElement: AutofillOverlayElement.List,
+        forceCloseInlineMenu: true,
+      });
+    }
 
     if (!formFieldElement?.value) {
       await this.sendExtensionMessage("openAutofillInlineMenu");
@@ -1540,7 +1483,7 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
       return;
     }
     this.handleHiddenElementFallbackEvent(formFieldElement);
-    await this.triggerFormFieldInput(formFieldElement);
+    await this.triggerFormFieldInput(formFieldElement, event);
   };
 
   /**
@@ -1602,6 +1545,39 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
       "getInlineMenuCardsVisibility",
     );
     this.showInlineMenuCards = inlineMenuCardsVisibility ?? true;
+  }
+
+  /**
+   * Queries the background script for the setting that filters the inline menu
+   * ciphers by the value entered in the focused field. Defaults to false.
+   * @private
+   */
+  private async getFilterInlineMenuSettingValue() {
+    this.inlineMenuFilteringIsEnabled =
+      (await this.sendExtensionMessage("getFilterInlineMenuSettingValue")) === true;
+  }
+
+  /**
+   * Gets the value of a username/email field that is filled by login ciphers. Returns
+   * undefined unless inline menu filtering is enabled, so the value is not shared otherwise.
+   * Callers must only use this in response to a trusted user event.
+   *
+   * @param formFieldElement - The form field element to get the value of.
+   */
+  private getFilterableFieldValue(
+    formFieldElement: ElementWithOpId<FormFieldElement>,
+  ): string | undefined {
+    const autofillFieldData = this.formFieldElements.get(formFieldElement);
+    if (
+      !this.inlineMenuFilteringIsEnabled ||
+      !elementIsFillableFormField(formFieldElement) ||
+      autofillFieldData?.inlineMenuFillType !== CipherType.Login ||
+      !this.inlineMenuFieldQualificationService.isUsernameField(autofillFieldData)
+    ) {
+      return undefined;
+    }
+
+    return formFieldElement.value;
   }
 
   /**

@@ -528,25 +528,15 @@ describe("AutofillOverlayContentService", () => {
           );
         });
 
-        it("Closes the inline menu list and does not re-open the inline menu if a password field has a value", async () => {
-          const passwordFieldElement = document.getElementById(
-            "password-field",
-          ) as ElementWithOpId<FormFieldElement>;
-          const passwordFieldData = createAutofillFieldMock({
-            opid: "password-field",
-            form: "validFormId",
-            elementNumber: 2,
-            autoCompleteType: "current-password",
-            type: "password",
-          });
-          (passwordFieldElement as HTMLInputElement).value = "test";
+        it("Closes the inline menu list and does not re-open the inline menu if the field has a value", async () => {
+          (autofillFieldElement as HTMLInputElement).value = "test";
 
           await autofillOverlayContentService.setupOverlayListeners(
-            passwordFieldElement,
-            passwordFieldData,
+            autofillFieldElement,
+            autofillFieldData,
             pageDetailsMock,
           );
-          passwordFieldElement.dispatchEvent(new Event("input"));
+          autofillFieldElement.dispatchEvent(new Event("input"));
           await flushPromises();
 
           expect(sendExtensionMessageSpy).toHaveBeenCalledWith("closeAutofillInlineMenu", {
@@ -556,15 +546,111 @@ describe("AutofillOverlayContentService", () => {
           expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith("openAutofillInlineMenu");
         });
 
-        it("opens the inline menu if a password field does not have a value", async () => {
+        it("sends the username field value and keeps the inline menu list open when filtering is enabled", async () => {
+          autofillOverlayContentService["inlineMenuFilteringIsEnabled"] = true;
+          (autofillFieldElement as HTMLInputElement).value = "test";
+
+          await autofillOverlayContentService.setupOverlayListeners(
+            autofillFieldElement,
+            autofillFieldData,
+            pageDetailsMock,
+          );
+          autofillFieldElement.dispatchEvent(new Event("input"));
+          await flushPromises();
+
+          expect(sendExtensionMessageSpy).toHaveBeenCalledWith("updateFocusedFieldValue", {
+            focusedFieldValue: "test",
+          });
+          expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith(
+            "closeAutofillInlineMenu",
+            expect.anything(),
+          );
+        });
+
+        it("sends an empty value when the username field is cleared so the filter is removed", async () => {
+          autofillOverlayContentService["inlineMenuFilteringIsEnabled"] = true;
+          (autofillFieldElement as HTMLInputElement).value = "";
+
+          await autofillOverlayContentService.setupOverlayListeners(
+            autofillFieldElement,
+            autofillFieldData,
+            pageDetailsMock,
+          );
+          autofillFieldElement.dispatchEvent(new Event("input"));
+          await flushPromises();
+
+          expect(sendExtensionMessageSpy).toHaveBeenCalledWith("updateFocusedFieldValue", {
+            focusedFieldValue: "",
+          });
+        });
+
+        it("does not send the field value for an untrusted input event when filtering is enabled", async () => {
+          autofillOverlayContentService["inlineMenuFilteringIsEnabled"] = true;
+          (autofillFieldElement as HTMLInputElement).value = "test";
+
+          await autofillOverlayContentService.setupOverlayListeners(
+            autofillFieldElement,
+            autofillFieldData,
+            pageDetailsMock,
+          );
+          jest.mocked(EventSecurity.isEventTrusted).mockReturnValue(false);
+          autofillFieldElement.dispatchEvent(new Event("input"));
+          await flushPromises();
+
+          expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith(
+            "updateFocusedFieldValue",
+            expect.anything(),
+          );
+          expect(sendExtensionMessageSpy).toHaveBeenCalledWith("closeAutofillInlineMenu", {
+            overlayElement: AutofillOverlayElement.List,
+            forceCloseInlineMenu: true,
+          });
+        });
+
+        it("does not include the field value in the focused field data", async () => {
+          autofillOverlayContentService["inlineMenuFilteringIsEnabled"] = true;
+          (autofillFieldElement as HTMLInputElement).value = "test";
+
+          await autofillOverlayContentService.setupOverlayListeners(
+            autofillFieldElement,
+            autofillFieldData,
+            pageDetailsMock,
+          );
+          autofillFieldElement.dispatchEvent(new Event("focus"));
+          await flushPromises();
+
+          expect(autofillOverlayContentService["focusedFieldData"]).not.toHaveProperty(
+            "focusedFieldValue",
+          );
+        });
+
+        it("does not send the field value when filtering is disabled", async () => {
+          (autofillFieldElement as HTMLInputElement).value = "test";
+
+          await autofillOverlayContentService.setupOverlayListeners(
+            autofillFieldElement,
+            autofillFieldData,
+            pageDetailsMock,
+          );
+          autofillFieldElement.dispatchEvent(new Event("input"));
+          await flushPromises();
+
+          expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith(
+            "updateFocusedFieldValue",
+            expect.anything(),
+          );
+        });
+
+        it("does not send the value of a password field when filtering is enabled", async () => {
+          autofillOverlayContentService["inlineMenuFilteringIsEnabled"] = true;
           const passwordFieldElement = document.getElementById(
             "password-field",
-          ) as ElementWithOpId<FormFieldElement>;
+          ) as ElementWithOpId<FillableFormFieldElement>;
+          passwordFieldElement.value = "secret";
           const passwordFieldData = createAutofillFieldMock({
             opid: "password-field",
             form: "validFormId",
             elementNumber: 2,
-            autoCompleteType: "current-password",
             type: "password",
           });
 
@@ -576,135 +662,26 @@ describe("AutofillOverlayContentService", () => {
           passwordFieldElement.dispatchEvent(new Event("input"));
           await flushPromises();
 
-          expect(sendExtensionMessageSpy).toHaveBeenCalledWith("openAutofillInlineMenu");
+          expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith(
+            "updateFocusedFieldValue",
+            expect.anything(),
+          );
+          expect(sendExtensionMessageSpy).toHaveBeenCalledWith(
+            "closeAutofillInlineMenu",
+            expect.anything(),
+          );
         });
 
-        describe("filtering the inline menu ciphers while typing a username", () => {
-          const waitForFilterDebounce = () => new Promise((resolve) => setTimeout(resolve, 150));
+        it("opens the inline menu if the field does not have a value", async () => {
+          await autofillOverlayContentService.setupOverlayListeners(
+            autofillFieldElement,
+            autofillFieldData,
+            pageDetailsMock,
+          );
+          autofillFieldElement.dispatchEvent(new Event("input"));
+          await flushPromises();
 
-          it("sends the typed username to the background to filter the inline menu", async () => {
-            (autofillFieldElement as HTMLInputElement).value = "alice";
-
-            await autofillOverlayContentService.setupOverlayListeners(
-              autofillFieldElement,
-              autofillFieldData,
-              pageDetailsMock,
-            );
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await waitForFilterDebounce();
-
-            expect(sendExtensionMessageSpy).toHaveBeenCalledWith("updateAutofillInlineMenuFilter", {
-              filterText: "alice",
-            });
-          });
-
-          it("does not close the inline menu while typing a username", async () => {
-            (autofillFieldElement as HTMLInputElement).value = "alice";
-
-            await autofillOverlayContentService.setupOverlayListeners(
-              autofillFieldElement,
-              autofillFieldData,
-              pageDetailsMock,
-            );
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await waitForFilterDebounce();
-
-            expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith(
-              "closeAutofillInlineMenu",
-              expect.anything(),
-            );
-          });
-
-          it("debounces filter updates to the last typed value", async () => {
-            await autofillOverlayContentService.setupOverlayListeners(
-              autofillFieldElement,
-              autofillFieldData,
-              pageDetailsMock,
-            );
-            const inputElement = autofillFieldElement as HTMLInputElement;
-
-            inputElement.value = "a";
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            inputElement.value = "al";
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            inputElement.value = "ali";
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await waitForFilterDebounce();
-
-            const filterCalls = sendExtensionMessageSpy.mock.calls.filter(
-              ([command]) => command === "updateAutofillInlineMenuFilter",
-            );
-            expect(filterCalls).toHaveLength(1);
-            expect(filterCalls[0]).toEqual([
-              "updateAutofillInlineMenuFilter",
-              { filterText: "ali" },
-            ]);
-          });
-
-          it("sends an empty filter when the username field is cleared", async () => {
-            (autofillFieldElement as HTMLInputElement).value = "";
-
-            await autofillOverlayContentService.setupOverlayListeners(
-              autofillFieldElement,
-              autofillFieldData,
-              pageDetailsMock,
-            );
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await waitForFilterDebounce();
-
-            expect(sendExtensionMessageSpy).toHaveBeenCalledWith("updateAutofillInlineMenuFilter", {
-              filterText: "",
-            });
-          });
-
-          it("filters email fields", async () => {
-            (autofillFieldElement as HTMLInputElement).value = "alice@example.com";
-            autofillFieldElement.setAttribute("type", "email");
-            autofillFieldData.type = "email";
-            autofillFieldData.placeholder = "email";
-            autofillFieldData.autoCompleteType = "email";
-
-            await autofillOverlayContentService.setupOverlayListeners(
-              autofillFieldElement,
-              autofillFieldData,
-              pageDetailsMock,
-            );
-            autofillFieldElement.dispatchEvent(new Event("input"));
-            await waitForFilterDebounce();
-
-            expect(sendExtensionMessageSpy).toHaveBeenCalledWith("updateAutofillInlineMenuFilter", {
-              filterText: "alice@example.com",
-            });
-          });
-
-          it("does not send a filter when typing a password field", async () => {
-            const passwordFieldElement = document.getElementById(
-              "password-field",
-            ) as ElementWithOpId<FormFieldElement>;
-            const passwordFieldData = createAutofillFieldMock({
-              opid: "password-field",
-              form: "validFormId",
-              elementNumber: 2,
-              autoCompleteType: "current-password",
-              type: "password",
-            });
-            (passwordFieldElement as HTMLInputElement).value = "secret";
-
-            await autofillOverlayContentService.setupOverlayListeners(
-              passwordFieldElement,
-              passwordFieldData,
-              pageDetailsMock,
-            );
-            passwordFieldElement.dispatchEvent(new Event("input"));
-            await waitForFilterDebounce();
-
-            expect(sendExtensionMessageSpy).not.toHaveBeenCalledWith(
-              "updateAutofillInlineMenuFilter",
-              expect.anything(),
-            );
-          });
+          expect(sendExtensionMessageSpy).toHaveBeenCalledWith("openAutofillInlineMenu");
         });
 
         describe("input changes on a field filled by a card cipher", () => {
